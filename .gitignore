@@ -1,0 +1,27 @@
+# --- Python Environment & Junk ---
+venv/
+ai-env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.DS_Store
+.env
+
+# --- Large AI Models (Crucial: Do not commit these!) ---
+models/
+vector_database/
+**/faiss_index/
+
+# --- Node/Frontend ---
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+
+# --- Logs & Metadata ---
+*.log
+*.sqlite3
+*:Zone.Identifier
+
+.env
+unsloth_compiled_cache
