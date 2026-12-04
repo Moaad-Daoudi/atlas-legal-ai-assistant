@@ -28,7 +28,7 @@ class AnswerCitationIntegrationTests(unittest.TestCase):
         self.pipeline._hybrid_search = Mock(return_value=[self.doc])
         self.pipeline._rerank = Mock(return_value=[self.doc])
 
-    def complete(self, chunk_id, verdict=None):
+    def complete(self, chunk_id, verdict=None, retry=None):
         payload = {"paragraphs": [{"text": "The legal rule applies.", "citations": [{
             "chunk_id": chunk_id,
             "quote": "This is the supporting legal provision for the answer.",
@@ -41,12 +41,15 @@ class AnswerCitationIntegrationTests(unittest.TestCase):
             )])
         self.pipeline.client.chat.completions.create.side_effect = [
             response(json.dumps(payload)), response(json.dumps(verdict)),
+            response(json.dumps(retry)),
         ]
         return self.pipeline.generate_answer("Question")
 
     def test_generation_formats_verified_metadata(self):
-        self.assertEqual(self.complete("C1"),
-                         "The legal rule applies. (Article 12, law.pdf, page 8)")
+        with self.assertLogs("uvicorn.error.rag", level="INFO") as logs:
+            self.assertEqual(self.complete("C1"),
+                             "The legal rule applies. (Article 12, law.pdf, page 8)")
+        self.assertIn("Answer outcome: draft_approved", logs.output[0])
         request = self.pipeline.client.chat.completions.create.call_args_list[0].kwargs
         self.assertEqual(request["response_format"], {"type": "json_object"})
         self.assertIn('"page": 8', request["messages"][0]["content"])
@@ -57,7 +60,9 @@ class AnswerCitationIntegrationTests(unittest.TestCase):
         self.assertEqual(self.pipeline.client.chat.completions.create.call_count, 2)
 
     def test_exact_quote_with_unsupported_claim_is_rejected_by_review(self):
-        self.assertEqual(self.complete("C1", {"approved": False}), INSUFFICIENT_CONTEXT)
+        with self.assertLogs("uvicorn.error.rag", level="WARNING") as logs:
+            self.assertEqual(self.complete("C1", {"approved": False}), INSUFFICIENT_CONTEXT)
+        self.assertIn("Answer outcome: refused reason=no_correction", logs.output[0])
         request = self.pipeline.client.chat.completions.create.call_args_list[1].kwargs
         evidence = json.loads(request["messages"][1]["content"])
         self.assertEqual(evidence["question"], "Question")
@@ -81,8 +86,36 @@ class AnswerCitationIntegrationTests(unittest.TestCase):
         correction = {"paragraphs": [{"text": "Corrected rule.", "citations": [{
             "chunk_id": "C1", "quote": self.doc.page_content.removeprefix("passage: ")
         }]}]}
-        result = self.complete("C1", {"approved": False, "corrected_answer": correction})
+        with self.assertLogs("uvicorn.error.rag", level="INFO") as logs:
+            result = self.complete("C1", {"approved": False, "corrected_answer": correction})
         self.assertEqual(result, "Corrected rule. (Article 12, law.pdf, page 8)")
+        self.assertIn("Answer outcome: correction_validated", logs.output[0])
+
+    def test_rejected_correction_logs_the_failed_citation(self):
+        correction = {"paragraphs": [{"text": "Corrected rule.", "citations": [{
+            "chunk_id": "C1", "quote": "This excerpt does not appear in the cited chunk."
+        }]}]}
+        with self.assertLogs("uvicorn.error.rag", level="WARNING") as logs:
+            result = self.complete("C1", {"approved": False, "corrected_answer": correction}, correction)
+        self.assertEqual(result, INSUFFICIENT_CONTEXT)
+        self.assertIn("stage=correction paragraph=1 citation=1 reason=Quote not found", logs.output[0])
+        self.assertIn("stage=correction_retry paragraph=1 citation=1 reason=Quote not found", logs.output[1])
+        self.assertIn("reason=correction_validation_failed", logs.output[2])
+
+    def test_correction_normalizes_verified_inline_article(self):
+        citation = {"chunk_id": "C1", "quote": self.doc.page_content.removeprefix("passage: ")}
+        correction = {"paragraphs": [{"text": "Selon l’article 12, la règle s’applique.", "citations": [citation]}]}
+        result = self.complete("C1", {"approved": False, "corrected_answer": correction})
+        self.assertEqual(result, "Selon l’article, la règle s’applique. (Article 12, law.pdf, page 8)")
+        self.assertEqual(self.pipeline.client.chat.completions.create.call_count, 2)
+
+    def test_correction_with_unverified_inline_article_is_retried(self):
+        citation = {"chunk_id": "C1", "quote": self.doc.page_content.removeprefix("passage: ")}
+        correction = {"paragraphs": [{"text": "Corrected rule per Article 99.", "citations": [citation]}]}
+        retry = {"paragraphs": [{"text": "Corrected rule.", "citations": [citation]}]}
+        result = self.complete("C1", {"approved": False, "corrected_answer": correction}, retry)
+        self.assertEqual(result, "Corrected rule. (Article 12, law.pdf, page 8)")
+        self.assertEqual(self.pipeline.client.chat.completions.create.call_count, 3)
 
     def test_groq_json_validation_error_retries_without_response_format(self):
         import httpx

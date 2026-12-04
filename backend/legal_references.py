@@ -1,6 +1,7 @@
 """PDF provenance and citation validation, independent of model inference."""
 
 import json
+import logging
 import re
 
 from langchain_core.documents import Document
@@ -21,6 +22,10 @@ RAW_REFERENCE_RE = re.compile(
     r"\b(?:articles?|art\.?|pages?|p\.)\s*[:#]?\s*(?:\d|premier\b)|"
     r"(?:المادة|المواد|الفصل|الفصول|الصفحة|صفحة)\s+(?:\d|الأول|الاول)|"
     r"\.pdf\b|\[C\d+\]",
+    re.IGNORECASE,
+)
+INLINE_ARTICLE_RE = re.compile(
+    r"\b(article)\s+(\d+)(?![\w–-]|[./]\d|\s+(?:bis|ter|quater)\b)",
     re.IGNORECASE,
 )
 INSUFFICIENT_CONTEXT = (
@@ -145,26 +150,32 @@ def expand_legal_context(selected, corpus, max_extra=18):
     return result
 
 
-def render_verified_answer(raw_answer: str, documents):
+def render_verified_answer(raw_answer: str, documents, *, stage="answer"):
     """Fail closed on invalid references; render valid citations from source metadata.
 
     Quotes establish traceability to a chunk, not semantic entailment of a claim.
     """
+    paragraph_number = citation_number = None
     try:
         payload = json.loads(raw_answer)
         paragraphs = payload["paragraphs"]
         if not isinstance(paragraphs, list) or not paragraphs:
             raise ValueError("Missing paragraphs")
         rendered = []
-        for paragraph in paragraphs:
+        for paragraph_number, paragraph in enumerate(paragraphs, start=1):
+            citation_number = None
             text = paragraph["text"]
             citations = paragraph["citations"]
-            if not isinstance(text, str) or not text.strip() or RAW_REFERENCE_RE.search(text):
-                raise ValueError("Invalid text or manually authored reference")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("Paragraph text is empty or invalid")
+            repair_inline_articles = stage in {"correction", "correction_retry"}
+            if not repair_inline_articles and RAW_REFERENCE_RE.search(text):
+                raise ValueError("Reference written directly in paragraph text")
             if not isinstance(citations, list):
                 raise ValueError("Invalid citations")
             references = []
-            for citation in citations:
+            verified_articles = set()
+            for citation_number, citation in enumerate(citations, start=1):
                 chunk_id, quote = citation["chunk_id"], citation["quote"]
                 if not isinstance(chunk_id, str) or not re.fullmatch(r"C[1-9]\d*", chunk_id):
                     raise ValueError("Invalid chunk ID")
@@ -174,19 +185,38 @@ def render_verified_answer(raw_answer: str, documents):
                 doc = documents[index]
                 body = doc.page_content.removeprefix("passage: ")
                 # Ignore extraction whitespace, while requiring a substantive exact excerpt.
-                normalized_quote = " ".join(quote.split()) if isinstance(quote, str) else ""
-                if len(normalized_quote) < 20 or normalized_quote not in " ".join(body.split()):
+                if not isinstance(quote, str):
+                    raise ValueError("Quote must be a string")
+                normalized_quote = " ".join(quote.split())
+                if len(normalized_quote) < 20:
+                    raise ValueError("Quote is shorter than 20 characters")
+                if normalized_quote not in " ".join(body.split()):
                     raise ValueError("Quote not found in supporting chunk")
                 source, page, article = (doc.metadata.get(k) for k in ("source", "page", "article"))
                 if not isinstance(source, str) or not source or type(page) is not int or page < 1:
                     raise ValueError("Unverified source/page")
+                if article is not None:
+                    verified_articles.add(str(article))
                 reference = (
                     f"(Article {article}, {source}, page {page})" if article is not None
                     else f"({source}, page {page})"
                 )
                 if reference not in references:
                     references.append(reference)
+            if repair_inline_articles and len(verified_articles) == 1:
+                text = INLINE_ARTICLE_RE.sub(
+                    lambda match: (
+                        match[1] if match[2] in verified_articles else match[0]
+                    ),
+                    text,
+                )
+            if repair_inline_articles and RAW_REFERENCE_RE.search(text):
+                raise ValueError("Reference written directly in paragraph text")
             rendered.append(text.strip() + (" " + " ".join(references) if references else ""))
         return "\n\n".join(rendered)
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
+        logging.getLogger("uvicorn.error.rag").warning(
+            "Answer validation failed: stage=%s paragraph=%s citation=%s reason=%s",
+            stage, paragraph_number, citation_number, error,
+        )
         return INSUFFICIENT_CONTEXT
