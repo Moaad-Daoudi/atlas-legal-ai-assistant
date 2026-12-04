@@ -70,6 +70,9 @@ Use short paragraphs or numbered lists when necessary.
 - NEVER use an article number mentioned in another chunk as proof of a rule.
 - Make sure every cited article directly supports the legal statement.
 - Distinguish between legal conditions, procedures, exceptions, and deadlines.
+- Apply each condition and exception only to the people explicitly covered by the
+  provision. For example, a legal-age requirement for people other than the
+  child's parents must not be applied to either parent.
 - Do not present an exception or optional procedure as a mandatory legal condition.
 - Do not turn a ground for one legal procedure into a ground for another procedure
   unless the cited text explicitly establishes that connection.
@@ -122,7 +125,10 @@ Return ONLY JSON: {"approved": true or false, "reason": "brief review explanatio
 If the draft fails but the supplied context supports an answer, provide a corrected
 answer using exactly the draft paragraphs/text/citations/chunk_id/quote schema.
 The correction must satisfy every review condition below and use exact supporting
-quotes. Never add external facts. Use null if a supported correction is impossible.
+quotes. When only part of the draft is wrong, repair or remove that part and keep
+the supported claims that answer the question. Set approved to false and put the
+complete revised response in corrected_answer. Never add external facts. Use
+null only if a supported correction is impossible.
 Approve only if all these conditions hold:
 - Every substantive legal claim has citations, and the cited chunks actually support
   the entire claim. The presence of an exact quote alone does not establish support.
