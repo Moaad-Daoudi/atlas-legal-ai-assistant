@@ -131,5 +131,42 @@ npm run dev
 ### Initial Knowledge Base
 At runtime, the backend builds its legal knowledge base from the PDFs in `data/pdfs/`. It creates article-aware chunks, uses FAISS for dense search and BM25 for sparse search, then reranks the fused candidates with `BAAI/bge-reranker-v2-m3`. The JSONL training data is not used by the chat API.
 
+Each chunk retains its PDF filename, one-based PDF page, article number, and the
+page where the article heading was found. Articles spanning consecutive pages
+retain that heading provenance, while page gaps, blank pages, and section headings
+break continuation tracking. Chunks never combine different pages or articles.
+
+After reranking, the context is expanded with at most 18 additional chunks from
+the same PDF: continuations of selected articles, explicitly referenced article
+numbers/ranges, and the first article following a retrieved section heading.
+Expansion follows one level of references and preserves each chunk's page.
+This restores provisions such as article 94 when retrieval selects only the
+Chiqaq chapter heading or an article referring to articles 94–97.
+
+The model returns structured paragraphs with supporting chunk IDs and exact
+excerpts. The backend validates those IDs and excerpts, then inserts references
+from chunk metadata. Unknown IDs, mismatched excerpts, missing page metadata,
+manually written references, and malformed output return an insufficient-context
+message. After those checks, a separate model call reviews whether the cited
+passages support each claim, whether the general rule was omitted, whether legal
+procedures were confused, and whether the answer follows the requested language.
+An approved draft is returned after citation validation. If rejected, the reviewer
+can supply a corrected answer grounded in the same context; its citations are
+validated again before display. Without a valid correction, an insufficient-context
+message is returned. Groq JSON validation failures and malformed JSON get one
+retry in text mode with local JSON validation. Repeated format failures produce a
+controlled generation/verification failure message. Review adds a second Groq call.
+Model review reduces unsupported interpretations but does not prove legal
+correctness or correct errors in PDF text extraction.
+
+Restart the backend after updating. Its index version automatically invalidates
+older cached chunks and rebuilds FAISS on the next startup.
+
+Run citation regression tests without downloading models or calling Groq:
+
+```bash
+python -m unittest discover -s backend/tests -v
+```
+
 ---
 *Disclaimer: AtlasLegalAI provides AI-generated responses based on retrieved legal documents. It is designed to assist with navigating legal contexts but does not replace professional legal counsel.*
