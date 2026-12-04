@@ -9,5 +9,6 @@ langchain-community
 langchain-core
 langchain-text-splitters
 faiss-cpu
+rank_bm25
 python-dotenv
 pypdf

@@ -6,8 +6,8 @@ AtlasLegalAI is an advanced, robust Retrieval-Augmented Generation (RAG) system 
 
 ## 🌟 Key Features
 - **Moroccan Legal Expertise:** Responses are strictly constrained to Moroccan legal knowledge context.
-- **Efficient Local LLM:** Fast 4-bit inference optimized using Unsloth, running a `Qwen2.5-3B-Instruct` model fine-tuned via LoRA.
-- **Multilingual RAG Pipeline:** Supports contextual grounding in French and Arabic, utilizing Semantic Vector Search via `FAISS` and multilingual E5 embeddings.
+- **LLM Inference:** Generates answers through the Groq API using the model configured by `GROQ_MODEL`.
+- **Multilingual RAG Pipeline:** Retrieves legal passages with multilingual E5 dense search and BM25 sparse search, fuses the results with Reciprocal Rank Fusion, then reranks them using `BAAI/bge-reranker-v2-m3`.
 - **Modern Web Interface:** A sleek and responsive React application powered by Vite and Tailwind CSS.
 - **Scalable Backend:** Standardized API endpoints built with FastAPI.
 
@@ -22,9 +22,9 @@ The application follows a client-server architecture, enabling seamless integrat
 graph LR
     User([User]) -->|HTTP Request| Frontend[React Frontend UI]
     Frontend -->|JSON/REST API| FastAPI[FastAPI Backend]
-    FastAPI --> RAG[RAG Engine]
-    RAG --> LORA[Unsloth / LoRA Model]
-    RAG --> DB[(FAISS Vector DB)]
+    FastAPI -->     RAG[RAG Engine]
+    RAG --> LORA[Groq LLM]
+    RAG --> RET[FAISS + BM25 + BGE Reranker]
 ```
 
 ### RAG Data Pipeline
@@ -33,28 +33,35 @@ AtlasLegalAI strictly controls context retrieved to ensure the LLM generates acc
 ```mermaid
 flowchart TD
     subgraph DataIngestion [Data Ingestion]
-        A[JSONL Dataset] --> B[LangChain Text Splitter]
-        B -->|Chunks| C[Multilingual E5 Embeddings]
-        C --> D[(FAISS Vector Store)]
+        A[Moroccan law PDFs] --> B[Article-aware chunks]
+        B --> C[Multilingual E5 embeddings]
+        C --> D[(FAISS vector index)]
+        B --> S[BM25 sparse index]
     end
 
     subgraph InferenceWorkflow [Inference Workflow]
-        Q([User Question]) --> V[Embed Question]
-        V --> D
-        D -->|Top-K Retrieved| E[Prompt Formatter]
-        E --> LLM[Qwen 2.5 + LoRA Inference]
-        LLM --> R([Final Answer])
+        Q([User Question]) --> V[Dense retrieval]
+        Q --> W[BM25 retrieval]
+        D --> V
+        S --> W
+        V --> F[RRF fusion]
+        W --> F
+        F --> RR[BGE reranker v2 M3]
+        RR --> E[Prompt Formatter]
+        E --> LLM[Groq LLM]
+        LLM --> ANS([Final Answer])
     end
 ```
 
 ---
 
 ## 🛠️ Tech Stack
-- **Backend:** Python 3.10+, FastAPI, Unsloth, Transformers, LangChain, FAISS, PyTorch
+- **Backend:** Python 3.10+, FastAPI, Transformers, LangChain, FAISS, BM25, BGE reranker, PyTorch
 - **Frontend:** Node.js, React 19, Vite, Tailwind CSS 4
 - **Models:**
-  - Base LLM: `unsloth/Qwen2.5-3B-Instruct-bnb-4bit`
+  - Chat model: configured with `GROQ_MODEL` (default: `openai/gpt-oss-120b`)
   - Embeddings: `intfloat/multilingual-e5-large`
+  - Reranker: `BAAI/bge-reranker-v2-m3`
 
 ---
 
@@ -122,10 +129,7 @@ npm run dev
 ## 📚 Managing Data
 
 ### Initial Knowledge Base
-The primary dataset used by the FAISS vector database is located at:
-`data/final_frensh_arabic_training_dataset.jsonl`
-
-During the first pipeline initialization, the application will vectorize the `.jsonl` items using the sentence-transformers model and configure the retrieval store automatically. To add raw PDFs, place them in the `data/pdfs/` directory (ensure you run your PDF ingestion scripts if custom preprocessing is required).
+At runtime, the backend builds its legal knowledge base from the PDFs in `data/pdfs/`. It creates article-aware chunks, uses FAISS for dense search and BM25 for sparse search, then reranks the fused candidates with `BAAI/bge-reranker-v2-m3`. The JSONL training data is not used by the chat API.
 
 ---
 *Disclaimer: AtlasLegalAI provides AI-generated responses based on retrieved legal documents. It is designed to assist with navigating legal contexts but does not replace professional legal counsel.*
